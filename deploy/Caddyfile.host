@@ -1,0 +1,82 @@
+# Apex Vision — proxy inverso para VPS COMPARTIDO (Caddy en el host, no en Docker).
+#
+# ============================================================================
+# ESTA es la configuración que estaba realmente en producción hasta 2026-08-05,
+# rescatada de /etc/caddy/Caddyfile del VPS de Hetzner. No estaba versionada en
+# ningún repositorio: si el servidor se hubiera perdido, se habría perdido con él.
+# ============================================================================
+#
+# ¿Por qué Caddy en el host y no el contenedor de docker-compose.prod.yml?
+#   Porque el VPS aloja DOS proyectos (Apex Vision y Apex Trade) y solo puede haber
+#   un proceso escuchando en los puertos 80/443. Un Caddy del host los multiplexa
+#   por nombre de dominio. El contenedor de `docker-compose.prod.yml` es la opción
+#   correcta solo en un VPS DEDICADO a Apex Vision. Ver HIBERNACION.md §4.
+#
+# Diferencia clave con deploy/Caddyfile (el de contenedor):
+#   - contenedor → destinos por DNS de Docker:  gateway:8080, frontend:80, minio:9000
+#   - host       → destinos por puerto publicado: 127.0.0.1:8080, :5173, :9000
+#
+# Instalación:
+#   sudo cp deploy/Caddyfile.host /etc/caddy/Caddyfile   # fusionar, no sobrescribir,
+#                                                        # si ya hay otros proyectos
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+#
+# Caddy pide y renueva los certificados de Let's Encrypt solo. El DNS debe resolver
+# ANTES del reload, o la emisión falla.
+
+# ---------------------------------------------------------------------------
+# Apex Vision — app + API + WebSocket en vivo, un solo origen HTTPS.
+# HTTPS es obligatorio, no opcional: el navegador bloquea getUserMedia
+# (cámara/micro) y los WebSockets en orígenes inseguros, y Stripe solo entrega
+# webhooks a URLs públicas HTTPS.
+# ---------------------------------------------------------------------------
+apexvision.zerogate.company {
+    encode gzip
+
+    # API REST + /api/live/ws (STT/LLM/TTS en tiempo real) + webhook de Stripe.
+    # Caddy detecta el Upgrade del WebSocket solo: no hace falta regla especial.
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8080
+    }
+    handle /health {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    # Todo lo demás → frontend estático (nginx del contenedor jupiter-frontend).
+    # El 5173 es el puerto PUBLICADO en el host; el contenedor escucha en su :80.
+    # No es un dev-server de Vite, pese al número de puerto.
+    handle {
+        reverse_proxy 127.0.0.1:5173
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Almacenamiento de objetos. El gateway entrega al navegador URLs prefirmadas
+# que apuntan aquí (MINIO_PUBLIC_ENDPOINT=storage.<dominio>,
+# MINIO_PUBLIC_USE_SSL=true), así la subida/descarga de vídeo va directa a MinIO.
+# ---------------------------------------------------------------------------
+storage.apexvision.zerogate.company {
+    encode gzip
+    reverse_proxy 127.0.0.1:9000
+}
+
+# ---------------------------------------------------------------------------
+# VECINO: Apex Trade. NO forma parte de este proyecto, pero vivía en el mismo
+# archivo. Se reproduce aquí para que quien restaure /etc/caddy/Caddyfile no lo
+# borre por accidente y tumbe el otro proyecto.
+# ---------------------------------------------------------------------------
+# apextrade.zerogate.company {
+#     encode gzip
+#     reverse_proxy 127.0.0.1:8000
+# }
+#
+# api.apextrade.zerogate.company {
+#     encode gzip
+#     reverse_proxy 127.0.0.1:8000
+# }
